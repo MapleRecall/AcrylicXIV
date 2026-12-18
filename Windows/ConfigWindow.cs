@@ -14,6 +14,7 @@ namespace AcrylicXIV.Windows;
 public sealed class ConfigWindow : Window, IDisposable
 {
     private readonly Configuration config;
+    private readonly Plugin plugin;
 
     public ConfigWindow(Plugin plugin)
         : base("AcrylicXIV###acrylicxiv-config")
@@ -21,7 +22,11 @@ public sealed class ConfigWindow : Window, IDisposable
         Size = new Vector2(450, 440);
         SizeCondition = ImGuiCond.FirstUseEver;
         config = plugin.Configuration;
+        this.plugin = plugin;
     }
+
+    /// <summary>Whether the Debug tab was visible during the most recent ImGui draw.</summary>
+    public bool IsDebugTabSelected { get; private set; }
 
     public void Dispose()
     {
@@ -31,6 +36,7 @@ public sealed class ConfigWindow : Window, IDisposable
     {
         // Keep the visible title localized; the ###id part keeps the window identity (and its position) stable.
         WindowName = Loc.Get("WindowTitle") + "###acrylicxiv-config";
+        IsDebugTabSelected = false;
 
         var enabled = config.Enabled;
         if (ImGui.Checkbox(Loc.Get("Enabled"), ref enabled))
@@ -55,7 +61,10 @@ public sealed class ConfigWindow : Window, IDisposable
             using (var tab = ImRaii.TabItem(Loc.Get("TabDebug") + "###debug"))
             {
                 if (tab)
+                {
+                    IsDebugTabSelected = true;
                     DrawDebugTab();
+                }
             }
         }
     }
@@ -83,6 +92,14 @@ public sealed class ConfigWindow : Window, IDisposable
             config.Save();
         }
         ImGuiComponents.HelpMarker(Loc.Get("ExcludeTargetNameplateHelp"));
+
+        var excludeFlyText = config.ExcludeFlyText;
+        if (ImGui.Checkbox(Loc.Get("ExcludeFlyText"), ref excludeFlyText))
+        {
+            config.ExcludeFlyText = excludeFlyText;
+            config.Save();
+        }
+        ImGuiComponents.HelpMarker(Loc.Get("ExcludeFlyTextHelp"));
 
         DrawGroupHeader(Loc.Get("GroupEffectSuspension"));
 
@@ -394,6 +411,31 @@ public sealed class ConfigWindow : Window, IDisposable
             config.Save();
         }
         ImGuiComponents.HelpMarker(Loc.Get("DebugMaskHelp"));
+
+        var previewBackground = config.DebugUiPreviewBackground;
+        if (ImGui.ColorEdit4(Loc.Get("DebugUiCapturePreviewBackground"), ref previewBackground,
+                ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.AlphaBar | ImGuiColorEditFlags.AlphaPreviewHalf))
+        {
+            config.DebugUiPreviewBackground = previewBackground;
+            config.Save();
+        }
+
+        ImGui.Spacing();
+        var preview = plugin.DebugUiCoveragePreview;
+        ImGui.TextUnformatted(preview.IsValid && preview.SourceWidth > 0 && preview.SourceHeight > 0
+            ? $"{preview.SourceWidth}x{preview.SourceHeight}"
+            : Loc.Get("DebugUiCapturePreviewWaiting"));
+        if (preview.IsValid && preview.TextureId != 0 && preview.SourceWidth > 0 && preview.SourceHeight > 0)
+        {
+            var previewWidth = MathF.Max(1f, ImGui.GetContentRegionAvail().X);
+            var previewHeight = previewWidth * preview.SourceHeight / preview.SourceWidth;
+            var pos = ImGui.GetCursorScreenPos();
+            var end = pos + new Vector2(previewWidth, previewHeight);
+            var drawList = ImGui.GetWindowDrawList();
+            drawList.AddRectFilled(pos, end, ImGui.GetColorU32(config.DebugUiPreviewBackground));
+            drawList.AddImage(new ImTextureID(preview.TextureId), pos, end);
+            ImGui.Dummy(new Vector2(previewWidth, previewHeight));
+        }
     }
 
     private static string DownsampleLabel(int levels) => levels switch

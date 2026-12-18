@@ -107,13 +107,19 @@
     <value>原生 UI 淡入淡出或全屏遮罩结束后，效果恢复所需的时间。设为 0 可立即恢复。</value>
   </data>
   <data name="ExcludeTargetNameplate" xml:space="preserve">
-    <value>排除当前目标的姓名板、血条和箭头</value>
+    <value>排除姓名板、血条和目标箭头</value>
   </data>
   <data name="ExcludeTargetNameplateHelp" xml:space="preserve">
-    <value>名牌覆盖在其他模糊区域上时可能会看起来有些奇怪。</value>
+    <value>姓名板、血条和目标箭头不触发效果。其他窗口与其重叠时仍正常模糊。</value>
   </data>
   <data name="GroupNameplateExclusion" xml:space="preserve">
     <value>排除区域</value>
+  </data>
+  <data name="ExcludeFlyText" xml:space="preserve">
+    <value>排除漂浮文字</value>
+  </data>
+  <data name="ExcludeFlyTextHelp" xml:space="preserve">
+    <value>漂浮文字不触发效果。其他窗口与其重叠时仍正常模糊。</value>
   </data>
   <data name="GroupEffectSuspension" xml:space="preserve">
     <value>条件禁用</value>
@@ -234,6 +240,12 @@
     <value>显示 UI 覆盖遮罩</value>
   </data>
   <data name="DebugMaskHelp" xml:space="preserve">
-    <value>以白色显示原生 UI 覆盖，以红色显示目标排除区域及其软边。</value>
+    <value>以白色显示完整的原生 UI 覆盖，包括已排除效果的 Addon。</value>
+  </data>
+  <data name="DebugUiCapturePreviewBackground" xml:space="preserve">
+    <value>UI 预览背景</value>
+  </data>
+  <data name="DebugUiCapturePreviewWaiting" xml:space="preserve">
+    <value>等待采集 UI 区域…</value>
   </data>
 </root>

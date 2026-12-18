@@ -77,9 +77,13 @@ public class Configuration : IPluginConfiguration
     public float UiRecoveryFadeDuration { get; set; } = 0.3f;
 
     /// <summary>
-    /// Keep the world sharp behind the current target's native nameplate, HP bar, and target cursor.
+    /// Exclude NamePlate and _TargetCursor draws from the blur-trigger coverage. The legacy property name is
+    /// retained for saved-config compatibility; this applies to all nameplates, including their HP bars.
     /// </summary>
     public bool ExcludeTargetNameplate { get; set; } = true;
+
+    /// <summary>Exclude _FlyText draws from the blur-trigger coverage independently of nameplate exclusion.</summary>
+    public bool ExcludeFlyText { get; set; } = false;
 
     /// <summary>Enable the frosted-glass blur behind the UI. Off keeps only the material effects over the sharp scene.</summary>
     public bool BlurEnabled { get; set; } = true;
@@ -88,10 +92,19 @@ public class Configuration : IPluginConfiguration
     /// Diagnostic for the "blur only under the UI" work. When on, the pre-UI marker resets the back-buffer alpha
     /// to 0 and the post-UI marker overwrites the frame with that alpha channel as greyscale. If the native UI
     /// shows up (white where UI is), FFXIV writes per-pixel UI coverage into the back-buffer alpha, which we can
-    /// then use to mask the blur. The target exclusion mask is overlaid in red, including its feathered edge. If
+    /// then use to mask the blur. The complete UI remains visible here, including excluded Addons. If
     /// the screen stays black, the native alpha channel is unusable and we need another source.
     /// </summary>
     public bool DebugShowUiMask { get; set; } = false;
+
+    /// <summary>Log a throttled render-command/target summary for compatibility debugging.</summary>
+    public bool DebugRenderPipeline { get; set; } = false;
+
+    /// <summary>
+    /// Optional ImGui-only backdrop behind the transparent UI coverage preview in the Debug tab. The colour is
+    /// never written to the captured texture; the default is black at 25% opacity.
+    /// </summary>
+    public Vector4 DebugUiPreviewBackground { get; set; } = new(0f, 0f, 0f, 0.25f);
 
     /// <summary>Which blur kernel to use. Kawase (dual downsample/upsample) is the smoothest and cheapest.</summary>
     public BlurAlgorithm BlurAlgorithm { get; set; } = BlurAlgorithm.Kawase;

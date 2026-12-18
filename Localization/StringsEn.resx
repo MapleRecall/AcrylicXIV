@@ -107,13 +107,19 @@
     <value>How long the effect takes to fade back in after a native UI fade or full-screen cover ends. Set to 0 for an instant transition.</value>
   </data>
   <data name="ExcludeTargetNameplate" xml:space="preserve">
-    <value>Exclude the target nameplate, HP bar, and cursor</value>
+    <value>Exclude nameplates, HP bars, and the target cursor</value>
   </data>
   <data name="ExcludeTargetNameplateHelp" xml:space="preserve">
-    <value>The nameplate may look a little odd when it overlaps other blurred regions.</value>
+    <value>Nameplates, HP bars, and target arrows do not trigger the effect. Other windows still blur normally where they overlap.</value>
   </data>
   <data name="GroupNameplateExclusion" xml:space="preserve">
     <value>Excluded areas</value>
+  </data>
+  <data name="ExcludeFlyText" xml:space="preserve">
+    <value>Exclude floating text</value>
+  </data>
+  <data name="ExcludeFlyTextHelp" xml:space="preserve">
+    <value>Floating text does not trigger the effect. Other windows still blur normally where they overlap.</value>
   </data>
   <data name="GroupEffectSuspension" xml:space="preserve">
     <value>Conditional disabling</value>
@@ -234,6 +240,12 @@ Gaussian: steadier, especially on text.</value>
     <value>Show UI coverage mask</value>
   </data>
   <data name="DebugMaskHelp" xml:space="preserve">
-    <value>Shows native UI coverage in white and the target exclusion mask in red, including its soft edge.</value>
+    <value>Shows complete native UI coverage in white, including Addons excluded from the effect.</value>
+  </data>
+  <data name="DebugUiCapturePreviewBackground" xml:space="preserve">
+    <value>UI preview background</value>
+  </data>
+  <data name="DebugUiCapturePreviewWaiting" xml:space="preserve">
+    <value>Waiting for a UI capture…</value>
   </data>
 </root>

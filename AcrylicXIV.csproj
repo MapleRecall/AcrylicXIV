@@ -16,6 +16,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="tests/RenderContracts/**/*.cs" />
     <!-- TerraFX is shipped with Dalamud but not auto-referenced; pull it from the dev lib. -->
     <Reference Include="TerraFX.Interop.Windows">
       <HintPath>$(DalamudLibPath)TerraFX.Interop.Windows.dll</HintPath>

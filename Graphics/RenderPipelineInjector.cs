@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
@@ -14,12 +15,15 @@ internal sealed unsafe class RenderPipelineInjector : IDisposable
 {
     internal const int BlurMarker = 0x1B70;
     internal const int PostUiMarker = 0x1B71;
+    internal const int UiCoverageDrawBeginMarker = 0x1B72;
+    internal const int UiCoverageDrawEndMarker = 0x1B73;
 
     private readonly object markerLock = new();
     private readonly Queue<PreUiFrameState> preUiFrameStates = new(8);
+    private readonly Queue<PostUiFrameState> postUiFrameStates = new(8);
     private TaskCompletionSource<bool>? drainCompletion;
     private int pendingMarkers;
-    private bool acceptingMarkers = true;
+    private volatile bool acceptingMarkers = true;
     private bool disposed;
 
     public bool Available =>
@@ -31,33 +35,71 @@ internal sealed unsafe class RenderPipelineInjector : IDisposable
     /// <summary>
     /// Must run on the command-recording thread so the marker uses that thread's graphics context.
     /// </summary>
-    public void QueueMarker(int sentinel) => QueueMarkerCore(sentinel, null);
+    public bool QueuePostUiMarker(long frameId, bool failed)
+        => QueueMarkerCore(PostUiMarker, postUiFrameStates, new PostUiFrameState(frameId, failed));
+
+    internal bool QueueUiDraw(Context* context, void* drawCommand, Context.Delegates.PushBackCommand submit)
+    {
+        lock (markerLock)
+        {
+            // Allocate the complete envelope before submitting anything. A missing end marker must never
+            // leave capture enabled for an unrelated world draw. The visible command is always submitted once.
+            if (!acceptingMarkers || !Available || context == null)
+            {
+                submit(context, drawCommand);
+                return false;
+            }
+            var begin = (RenderCommandSetTarget*)context->AllocateCommand((ulong)sizeof(RenderCommandSetTarget));
+            var end = (RenderCommandSetTarget*)context->AllocateCommand((ulong)sizeof(RenderCommandSetTarget));
+            if (begin == null || end == null)
+            {
+                submit(context, drawCommand);
+                return false;
+            }
+            *begin = default;
+            *end = default;
+            begin->Type = end->Type = RenderCommandType.SetTarget;
+            begin->RenderTargetCount = UiCoverageDrawBeginMarker;
+            end->RenderTargetCount = UiCoverageDrawEndMarker;
+            var sortKey = context->SortKey;
+            Interlocked.Add(ref pendingMarkers, 2);
+            submit(context, begin);
+            try { submit(context, drawCommand); }
+            finally
+            {
+                var afterKey = context->SortKey;
+                context->SortKey = sortKey;
+                submit(context, end);
+                context->SortKey = afterKey;
+            }
+            return true;
+        }
+    }
 
     /// <summary>
     /// Queue a pre-UI marker together with its matching frame state. Both sides use <c>markerLock</c>, so
     /// the render thread cannot consume the native command before its state has been enqueued.
     /// </summary>
-    public void QueuePreUiMarker(PreUiFrameState frameState)
-        => QueueMarkerCore(BlurMarker, frameState);
+    public bool QueuePreUiMarker(PreUiFrameState frameState)
+        => QueueMarkerCore(BlurMarker, preUiFrameStates, frameState);
 
-    private void QueueMarkerCore(int sentinel, PreUiFrameState? preUiFrameState)
+    private bool QueueMarkerCore<T>(int sentinel, Queue<T> states, T frameState) where T : struct
     {
         lock (markerLock)
         {
             if (!acceptingMarkers || !Available)
-                return;
+                return false;
 
             var threadLocals = ThreadLocals.ThreadLocalInstance();
             if (threadLocals == null || !threadLocals->IsInitialized)
-                return;
-
+                return false;
             var context = threadLocals->GraphicsKernelContext;
             if (context == null)
-                return;
+                return false;
 
             var command = (RenderCommandSetTarget*)context->AllocateCommand((ulong)sizeof(RenderCommandSetTarget));
             if (command == null)
-                return;
+                return false;
 
             *command = default;
             command->Type = RenderCommandType.SetTarget;
@@ -65,22 +107,33 @@ internal sealed unsafe class RenderPipelineInjector : IDisposable
 
             // Ensure any managed allocation happens before the irreversible native queue operation. The render
             // thread blocks on markerLock until both the pending count and matching frame state are visible.
-            if (preUiFrameState.HasValue)
-                preUiFrameStates.EnsureCapacity(preUiFrameStates.Count + 1);
-
+            states.EnsureCapacity(states.Count + 1);
+            states.Enqueue(frameState);
+            Interlocked.Increment(ref pendingMarkers);
             context->PushBackCommand(command);
-            pendingMarkers++;
-            if (preUiFrameState.HasValue)
-                preUiFrameStates.Enqueue(preUiFrameState.Value);
+            return true;
         }
     }
 
-    public PreUiFrameState TakePreUiFrameState()
+    public bool TryTakePreUiFrameState(out PreUiFrameState frameState)
+        => TryTakeFrameState(preUiFrameStates, out frameState);
+
+    public bool TryTakePostUiFrameState(out PostUiFrameState frameState)
+        => TryTakeFrameState(postUiFrameStates, out frameState);
+
+    private bool TryTakeFrameState<T>(Queue<T> states, out T frameState) where T : struct
     {
         lock (markerLock)
-            return preUiFrameStates.Count > 0
-                ? preUiFrameStates.Dequeue()
-                : PreUiFrameState.Create(skipEffect: false, effectOpacity: 1f);
+        {
+            if (states.Count == 0)
+            {
+                frameState = default;
+                return false;
+            }
+
+            frameState = states.Dequeue();
+            return true;
+        }
     }
 
     public Task BeginDrain()
@@ -88,7 +141,10 @@ internal sealed unsafe class RenderPipelineInjector : IDisposable
         lock (markerLock)
         {
             acceptingMarkers = false;
-            if (pendingMarkers == 0)
+            // Publish shutdown before reading the count: the final consumer can otherwise see the old flag
+            // and skip completion while this thread still observes a pending marker.
+            Thread.MemoryBarrier();
+            if (Volatile.Read(ref pendingMarkers) == 0)
                 return Task.CompletedTask;
 
             drainCompletion ??= new TaskCompletionSource<bool>(
@@ -99,18 +155,15 @@ internal sealed unsafe class RenderPipelineInjector : IDisposable
 
     public void MarkerConsumed()
     {
-        TaskCompletionSource<bool>? completion = null;
+        var remaining = Interlocked.Decrement(ref pendingMarkers);
+        if (remaining < 0)
+            throw new InvalidOperationException("A render marker was consumed without a matching enqueue.");
+        if (remaining != 0 || acceptingMarkers) return;
         lock (markerLock)
         {
-            if (pendingMarkers == 0)
-                return;
-
-            pendingMarkers--;
-            if (pendingMarkers == 0)
-                completion = drainCompletion;
+            if (Volatile.Read(ref pendingMarkers) == 0)
+                drainCompletion?.TrySetResult(true);
         }
-
-        completion?.TrySetResult(true);
     }
 
     public void Dispose()
@@ -120,6 +173,7 @@ internal sealed unsafe class RenderPipelineInjector : IDisposable
             acceptingMarkers = false;
             disposed = true;
             preUiFrameStates.Clear();
+            postUiFrameStates.Clear();
         }
     }
 }
