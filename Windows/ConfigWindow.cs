@@ -101,6 +101,14 @@ public sealed class ConfigWindow : Window, IDisposable
         }
         ImGuiComponents.HelpMarker(Loc.Get("ExcludeFlyTextHelp"));
 
+        var followWindowFade = config.FollowWindowFade;
+        if (ImGui.Checkbox(Loc.Get("FollowWindowFade"), ref followWindowFade))
+        {
+            config.FollowWindowFade = followWindowFade;
+            config.Save();
+        }
+        ImGuiComponents.HelpMarker(Loc.Get("FollowWindowFadeHelp"));
+
         DrawGroupHeader(Loc.Get("GroupEffectSuspension"));
 
         var skipFade = config.SkipUiFading;

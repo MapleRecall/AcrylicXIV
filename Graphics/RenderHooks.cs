@@ -45,6 +45,8 @@ internal sealed unsafe class RenderHooks : IDisposable
     private bool injectingCoverageMarkers;
     private bool filteredCoverageFrame;
     private PreUiFrameState recordingFrame;
+    private WindowFadeRegions pendingWindowFades;
+    private long fadeCaptureErrorThrottle;
     private int excludedNamePlateDraws;
     private int excludedTargetCursorDraws;
     private int excludedFlyTextDraws;
@@ -286,7 +288,70 @@ internal sealed unsafe class RenderHooks : IDisposable
             ExcludeFlyText = filter && config.ExcludeFlyText,
             BeaconCommandIndex = beaconCommandIndex,
             BeaconDrawCount = beaconDrawCount,
+            WindowFades = filter && !skipFade && config.FollowWindowFade ? CaptureWindowFades() : default,
         };
+    }
+
+    private const float WindowFadePadding = 6f;
+
+    /// <summary>
+    /// Records the screen rect and opacity of each visible window, bottom to top, starting from the first one
+    /// that isn't fully opaque (usually a window mid open/close animation). Windows above it are recorded too,
+    /// so they keep their full blur where they overlap it. If nothing is fading, nothing is recorded and the
+    /// compose pass behaves exactly like before.
+    /// </summary>
+    private WindowFadeRegions CaptureWindowFades()
+    {
+        var fades = new WindowFadeRegions();
+        try
+        {
+            var manager = RaptureAtkUnitManager.Instance();
+            if (manager == null)
+                return fades;
+
+            var started = false;
+            foreach (ref var list in manager->AtkUnitManager.DepthLayers)
+            {
+                var count = Math.Min((int)list.Count, list.Entries.Length);
+                for (var i = 0; i < count; i++)
+                {
+                    var addon = list.Entries[i].Value;
+                    if (addon == null)
+                        continue;
+                    var root = addon->RootNode;
+                    if (root == null || !root->IsVisible())
+                        continue;
+
+                    var alpha = root->Color.A;
+                    // Hidden and fully transparent: it isn't drawn, so don't let it punch a hole in the blur.
+                    if (alpha == 0 && !addon->IsVisible)
+                        continue;
+
+                    if (!started && alpha == 255)
+                        continue;
+                    started = true;
+
+                    FFXIVClientStructs.FFXIV.Common.Math.Bounds bounds;
+                    root->GetBounds(&bounds);
+                    if (bounds.Width <= 0 || bounds.Height <= 0)
+                        continue;
+
+                    if (!fades.TryAdd(new System.Numerics.Vector4(
+                            bounds.Pos1.X - WindowFadePadding,
+                            bounds.Pos1.Y - WindowFadePadding,
+                            bounds.Pos2.X + WindowFadePadding,
+                            bounds.Pos2.Y + WindowFadePadding), alpha / 255f))
+                        return fades;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (fadeCaptureErrorThrottle++ % 600 == 0)
+                Plugin.Log.Error(ex, "Capturing window fades failed (throttled); rendering without fade masking.");
+            return default;
+        }
+        return fades;
     }
 
     private void AtkServerDrawDetour(AtkServer* server, bool value)
@@ -510,6 +575,7 @@ internal sealed unsafe class RenderHooks : IDisposable
                     preBeaconIndex = frameState.BeaconCommandIndex;
                     preBeaconDraws = frameState.BeaconDrawCount;
                     filteredCoverageFrame = frameState.ExcludeAddons;
+                    pendingWindowFades = frameState.WindowFades;
                     HandlePreUiMarker(frameState.SkipEffect, frameState.EffectOpacity);
                 }
                 finally
@@ -853,7 +919,7 @@ internal sealed unsafe class RenderHooks : IDisposable
         }
 
         return renderer.BeginUnderUi(config, effectOpacity, useSemanticSceneTarget,
-            filteredCoverageFrame ? nativeCoverage : null) != 0;
+            filteredCoverageFrame ? nativeCoverage : null, pendingWindowFades) != 0;
     }
 
     private void LogRenderDiagnostics(Configuration config, RenderTargetClassifier.TargetKind postKind,
