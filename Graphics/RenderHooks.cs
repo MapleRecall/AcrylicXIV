@@ -11,6 +11,7 @@ using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Plugin.Services;
 
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using TerraFX.Interop.DirectX;
@@ -43,6 +44,7 @@ internal sealed unsafe class RenderHooks : IDisposable
     private bool needsPostUiMarker;
     private bool producerFrameActive;
     private long captureFrameId;
+    private bool captureUsesToneAdjust;
     private long producerErrorThrottle;
     private bool injectingCoverageMarkers;
     private bool filteredCoverageFrame;
@@ -101,6 +103,7 @@ internal sealed unsafe class RenderHooks : IDisposable
     private RenderTargetClassifier.TargetKind postTargetKind;
     private nint postTargetResource;
     private bool postComposed;
+    private bool postSceneUsesToneAdjust;
     private string postSkipReason = "none";
     private int postMaskTargets;
 
@@ -110,7 +113,8 @@ internal sealed unsafe class RenderHooks : IDisposable
         {
             lock (renderLock)
                 return !hasRenderSample ? "No render sample yet." :
-                    $"origin=RestBeacon beaconIndex={preBeaconIndex} beaconDraws={preBeaconDraws}; " +
+                    $"origin=RestBeacon beaconIndex={preBeaconIndex} beaconDraws={preBeaconDraws} " +
+                    $"scene={(postSceneUsesToneAdjust ? "ToneAdjust" : "SwapChain")}; " +
                     $"pre={preTargetKind} 0x{preTargetResource:X} capture={preCaptureSucceeded} skip={preSkipReason}; " +
                     $"post={postTargetKind} 0x{postTargetResource:X} compose={postComposed} maskTargets={postMaskTargets} skip={postSkipReason}";
         }
@@ -284,9 +288,13 @@ internal sealed unsafe class RenderHooks : IDisposable
         var effectOpacity = UpdateUiFadeRecovery(config, isUiFading);
         var filter = !config.FullscreenTest && !config.DebugShowUiMask;
         var followFade = filter && !skipFade && config.FollowWindowFade;
+        // AtkServer.Draw is about to record this target. The next frame can overwrite the RTM slot during replay.
+        var rtm = RenderTargetManager.Instance();
+        var toneAdjust = rtm != null ? rtm->ToneAdjustSource : null;
         return PreUiFrameState.Create(skipFade, effectOpacity) with
         {
             FrameId = recordingFrameId,
+            SceneUsesToneAdjust = toneAdjust != null && rtm->SwapChainBackBuffer == toneAdjust,
             ExcludeNameplates = filter && config.ExcludeTargetNameplate,
             ExcludeFlyText = filter && config.ExcludeFlyText,
             BeaconCommandIndex = beaconCommandIndex,
@@ -607,6 +615,7 @@ internal sealed unsafe class RenderHooks : IDisposable
                         return;
                     }
                     captureFrameId = frameState.FrameId;
+                    captureUsesToneAdjust = frameState.SceneUsesToneAdjust;
                     preBeaconIndex = frameState.BeaconCommandIndex;
                     preBeaconDraws = frameState.BeaconDrawCount;
                     filteredCoverageFrame = frameState.ExcludeAddons;
@@ -804,7 +813,7 @@ internal sealed unsafe class RenderHooks : IDisposable
                 }
                 var device = Device.Instance();
                 var context = device != null ? (TerraFX.Interop.DirectX.ID3D11DeviceContext*)device->D3D11DeviceContext : null;
-                preTargetKind = RenderTargetClassifier.ClassifyCurrent(context, out preTargetResource);
+                preTargetKind = RenderTargetClassifier.ClassifyCurrent(context, captureUsesToneAdjust, out preTargetResource);
                 // This marker has one producer: the proven post-beacon boundary. A redirected current target
                 // changes only where we resolve the scene, never when it is captured.
                 var semanticTarget = preTargetKind != RenderTargetClassifier.TargetKind.SceneBackBuffer;
@@ -854,7 +863,7 @@ internal sealed unsafe class RenderHooks : IDisposable
                 nativeCoverage.SetDrawActive(false);
                 var device = Device.Instance();
                 var context = device != null ? (TerraFX.Interop.DirectX.ID3D11DeviceContext*)device->D3D11DeviceContext : null;
-                var postKind = RenderTargetClassifier.ClassifyCurrent(context, out var postResource);
+                var postKind = RenderTargetClassifier.ClassifyCurrent(context, captureUsesToneAdjust, out var postResource);
                 var hasMask = renderer.HasCapturedUiTargets;
                 var maskTargets = renderer.UiMaskTargetCount;
                 if (!renderer.HasUnderUiCapture)
@@ -948,12 +957,12 @@ internal sealed unsafe class RenderHooks : IDisposable
         if (config.FullscreenTest && config.DebugClear)
         {
             renderer.InvalidateUnderUiCapture();
-            renderer.DebugClearBound(useSemanticSceneTarget);
-            preSkipReason = "debug clear";
+            preSkipReason = renderer.DebugClearBound(useSemanticSceneTarget, captureUsesToneAdjust) != 0
+                ? "debug clear" : "debug clear target unavailable";
             return false;
         }
 
-        return renderer.BeginUnderUi(config, effectOpacity, useSemanticSceneTarget,
+        return renderer.BeginUnderUi(config, effectOpacity, useSemanticSceneTarget, captureUsesToneAdjust,
             filteredCoverageFrame ? nativeCoverage : null, windowFades) != 0;
     }
 
@@ -964,6 +973,7 @@ internal sealed unsafe class RenderHooks : IDisposable
         postTargetKind = postKind;
         postTargetResource = postResource;
         postComposed = composed;
+        postSceneUsesToneAdjust = captureUsesToneAdjust;
         this.postSkipReason = postSkipReason;
         postMaskTargets = maskTargets;
         if (config.DebugRenderPipeline && ++diagnosticFrames % 300 == 1)

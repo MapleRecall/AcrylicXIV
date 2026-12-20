@@ -37,15 +37,17 @@ internal static unsafe class Program
         Context.Reset();
         using var injector = new RenderPipelineInjector();
         var first = PreUiFrameState.Create(false, -1);
-        first = first with { ExcludeNameplates = true };
+        first = first with { ExcludeNameplates = true, SceneUsesToneAdjust = true };
         Check(injector.QueuePreUiMarker(first), "First pre marker was rejected");
-        first = first with { ExcludeNameplates = false }; // Must not change the value already queued for the render thread.
+        first = first with { ExcludeNameplates = false, SceneUsesToneAdjust = false }; // Must not change the value already queued for the render thread.
         var second = PreUiFrameState.Create(true, 2);
-        second = second with { ExcludeFlyText = true };
+        second = second with { ExcludeFlyText = true, SceneUsesToneAdjust = false };
         Check(injector.QueuePreUiMarker(second), "Second pre marker was rejected");
-        Check(injector.TryTakePreUiFrameState(out var a) && a.ExcludeNameplates && !a.ExcludeFlyText && a.EffectOpacity == 0,
+        Check(injector.TryTakePreUiFrameState(out var a) && a.ExcludeNameplates && !a.ExcludeFlyText &&
+            a.EffectOpacity == 0 && a.SceneUsesToneAdjust,
             "First frame was overwritten by a later snapshot");
-        Check(injector.TryTakePreUiFrameState(out var b) && b.SkipEffect && b.ExcludeFlyText && b.EffectOpacity == 1,
+        Check(injector.TryTakePreUiFrameState(out var b) && b.SkipEffect && b.ExcludeFlyText &&
+            b.EffectOpacity == 1 && !b.SceneUsesToneAdjust,
             "Second frame settings were not preserved");
         var drain = injector.BeginDrain();
         Check(!drain.IsCompleted, "Drain ignored queued render markers");

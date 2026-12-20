@@ -10,6 +10,7 @@ internal readonly record struct PreUiFrameState
     public long FrameId { get; init; }
     public float EffectOpacity { get; init; }
     public bool SkipEffect { get; init; }
+    public bool SceneUsesToneAdjust { get; init; }
     public bool ExcludeNameplates { get; init; }
     public bool ExcludeFlyText { get; init; }
     public bool ExcludeAddons => ExcludeNameplates || ExcludeFlyText;

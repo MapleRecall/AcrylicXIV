@@ -14,7 +14,7 @@ internal static unsafe class RenderTargetClassifier
 {
     internal enum TargetKind { None, SceneBackBuffer, ToneAdjustSource, Unknown }
 
-    internal static TargetKind ClassifyCurrent(ID3D11DeviceContext* context, out nint resource)
+    internal static TargetKind ClassifyCurrent(ID3D11DeviceContext* context, bool sceneUsesToneAdjust, out nint resource)
     {
         resource = 0;
         if (context == null)
@@ -33,15 +33,10 @@ internal static unsafe class RenderTargetClassifier
                 return TargetKind.None;
 
             resource = (nint)bound;
-            var device = Device.Instance();
-            var swapTexture = device != null && device->SwapChain != null
-                ? device->SwapChain->BackBuffer : null;
-            var rtm = RenderTargetManager.Instance();
-            var rtmTexture = rtm != null ? rtm->SwapChainBackBuffer : null;
-            if (Matches(bound, swapTexture) || Matches(bound, rtmTexture))
+            if (Matches(bound, GetSemanticSceneTexture(sceneUsesToneAdjust)))
                 return TargetKind.SceneBackBuffer;
 
-            if (rtm != null && Matches(bound, rtm->ToneAdjustSource))
+            if (!sceneUsesToneAdjust && Matches(bound, GetToneAdjustTexture()))
                 return TargetKind.ToneAdjustSource;
 
             return TargetKind.Unknown;
@@ -59,21 +54,14 @@ internal static unsafe class RenderTargetClassifier
         if (texture == null || texture->D3D11Texture2D == null)
             return false;
 
-        var resource = (ID3D11Resource*)texture->D3D11Texture2D;
-        var device = Device.Instance();
-        var swapTexture = device != null && device->SwapChain != null
-            ? device->SwapChain->BackBuffer : null;
-        var rtm = RenderTargetManager.Instance();
-        var rtmTexture = rtm != null ? rtm->SwapChainBackBuffer : null;
-        return Matches(resource, swapTexture) || Matches(resource, rtmTexture);
+        return Matches((ID3D11Resource*)texture->D3D11Texture2D, GetSwapChainTexture());
     }
 
     internal static bool IsToneAdjustTexture(Texture* texture)
     {
         if (texture == null || texture->D3D11Texture2D == null)
             return false;
-        var rtm = RenderTargetManager.Instance();
-        return rtm != null && Matches((ID3D11Resource*)texture->D3D11Texture2D, rtm->ToneAdjustSource);
+        return Matches((ID3D11Resource*)texture->D3D11Texture2D, GetToneAdjustTexture());
     }
 
     /// <summary>
@@ -81,18 +69,25 @@ internal static unsafe class RenderTargetClassifier
     /// This is used when native UI rendering is redirected to a foreign texture and the compose pass must bind
     /// the scene explicitly instead of trusting the current D3D target.
     /// </summary>
-    internal static bool TryGetSceneRenderTarget(out ID3D11RenderTargetView* rtv, out ID3D11Resource* resource)
-    {
-        rtv = null;
-        resource = null;
+    internal static bool TryGetSceneRenderTarget(bool sceneUsesToneAdjust,
+        out ID3D11RenderTargetView* rtv, out ID3D11Resource* resource)
+        => TryGetSceneRenderTarget(GetSemanticSceneTexture(sceneUsesToneAdjust), out rtv, out resource);
 
-        var device = Device.Instance();
+    // Do not substitute the other target if the frame's scene is unavailable during a resize.
+    private static Texture* GetSemanticSceneTexture(bool sceneUsesToneAdjust)
+        => sceneUsesToneAdjust ? GetToneAdjustTexture() : GetSwapChainTexture();
+
+    private static Texture* GetToneAdjustTexture()
+    {
         var rtm = RenderTargetManager.Instance();
-        if (TryGetSceneRenderTarget(rtm != null ? rtm->SwapChainBackBuffer : null,
-                out rtv, out resource))
-            return true;
-        return TryGetSceneRenderTarget(device != null && device->SwapChain != null
-                ? device->SwapChain->BackBuffer : null, out rtv, out resource);
+        return rtm != null ? rtm->ToneAdjustSource : null;
+    }
+
+    private static Texture* GetSwapChainTexture()
+    {
+        var device = Device.Instance();
+        var swapChain = device != null ? device->SwapChain : null;
+        return swapChain != null ? swapChain->BackBuffer : null;
     }
 
     private static bool TryGetSceneRenderTarget(Texture* texture,

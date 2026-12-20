@@ -177,9 +177,8 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
         finally { InvalidateUnderUiCapture(); }
     }
 
-    /// <summary>Flood the currently-bound target with the diagnostic colour (DebugClear). Uses the *bound* RTV — not
-    /// SwapChainBackBuffer, which alternates frame to frame and would flicker.</summary>
-    public nint DebugClearBound(bool useSemanticSceneTarget = false)
+    /// <summary>Flood the bound scene, or the recorded scene target when UI is redirected, with the diagnostic colour.</summary>
+    public nint DebugClearBound(bool useSemanticSceneTarget, bool sceneUsesToneAdjust)
     {
         var deviceStruct = Device.Instance();
         if (deviceStruct == null)
@@ -195,7 +194,7 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
             // A redirected UI producer may leave its capture texture bound at the marker. DebugClear is a
             // diagnostic for the scene layer, so never clear that foreign target; resolve the game-owned scene
             // target explicitly just like the mask composition path.
-            if (!RenderTargetClassifier.TryGetSceneRenderTarget(out rtv, out semanticResource))
+            if (!RenderTargetClassifier.TryGetSceneRenderTarget(sceneUsesToneAdjust, out rtv, out semanticResource))
                 return 0;
         }
         else
@@ -277,8 +276,8 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
     /// Pre-UI: capture the sharp scene, generate blur offscreen, and reset only bound-target alpha so the native UI
     /// can accumulate coverage. If another plugin redirects UI, the presented scene RGB remains sharp.
     /// </summary>
-    public nint BeginUnderUi(Configuration config, float effectOpacity = 1f, bool useSemanticSceneTarget = false,
-        NativeUiCoverageCapture? coverageCapture = null, WindowFadeRegions? windowFades = null)
+    public nint BeginUnderUi(Configuration config, float effectOpacity, bool useSemanticSceneTarget,
+        bool sceneUsesToneAdjust, NativeUiCoverageCapture? coverageCapture, WindowFadeRegions? windowFades)
     {
         InvalidateUnderUiCapture();
         underUiEffectOpacity = Math.Clamp(effectOpacity, 0f, 1f);
@@ -304,7 +303,7 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
             // A redirecting UI plugin can leave its capture target bound when the scene marker executes. Use
             // the game-owned semantic scene target in that case instead of treating the current OM target as
             // authoritative. The classifier returns AddRef'd views/resources, released by the common finally.
-            if (!RenderTargetClassifier.TryGetSceneRenderTarget(out rtv, out res))
+            if (!RenderTargetClassifier.TryGetSceneRenderTarget(sceneUsesToneAdjust, out rtv, out res))
                 return 0;
         }
         else

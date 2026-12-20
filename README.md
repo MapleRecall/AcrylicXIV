@@ -31,7 +31,7 @@ Open the settings window from the plugin installer, or:
 | --- | --- |
 | `/acrylic` | Open settings |
 | `/acrylic on` \| `off` \| `toggle` | Turn the blur on / off |
-| `/acrylic status` | Show the latest render diagnostics |
+| `/acrylic status` | Show the latest render diagnostics, including the frame's scene target |
 | `/acrylic diag` | Toggle periodic diagnostic logging |
 
 ## Notes
