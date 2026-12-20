@@ -58,7 +58,7 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
     private bool uiMaskValid;
 
     // Half-res mask that scales the blur down over windows that are fading in or out. It's 1 everywhere else.
-    // Windows are written bottom to top, so a window on top wins where two overlap.
+    // Windows are written in ascending opacity, so overlapping regions retain the strongest effect.
     private RenderTargetSlot fadeMask;
     private bool underUiFadeValid;
     private ComPtr<ID3D11DeviceContext1> deviceContext1;
@@ -278,7 +278,7 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
     /// can accumulate coverage. If another plugin redirects UI, the presented scene RGB remains sharp.
     /// </summary>
     public nint BeginUnderUi(Configuration config, float effectOpacity = 1f, bool useSemanticSceneTarget = false,
-        NativeUiCoverageCapture? coverageCapture = null, in WindowFadeRegions windowFades = default)
+        NativeUiCoverageCapture? coverageCapture = null, WindowFadeRegions? windowFades = null)
     {
         InvalidateUnderUiCapture();
         underUiEffectOpacity = Math.Clamp(effectOpacity, 0f, 1f);
@@ -692,15 +692,11 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
     }
 
     private void RenderFadeMask(ID3D11Device* device, ID3D11DeviceContext* context,
-        uint fullWidth, uint fullHeight, in WindowFadeRegions windowFades)
+        uint fullWidth, uint fullHeight, WindowFadeRegions? windowFades)
     {
         underUiFadeValid = false;
-        if (windowFades.Count == 0 || fullWidth == 0 || fullHeight == 0)
+        if (windowFades == null || fullWidth == 0 || fullHeight == 0)
             return;
-
-        Span<System.Numerics.Vector4> rectangles = stackalloc System.Numerics.Vector4[WindowFadeRegions.Capacity];
-        Span<float> values = stackalloc float[WindowFadeRegions.Capacity];
-        var count = windowFades.CopyTo(rectangles, values);
 
         var maskWidth = Math.Max(1u, (fullWidth + 1) / 2);
         var maskHeight = Math.Max(1u, (fullHeight + 1) / 2);
@@ -718,9 +714,9 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
         var value = stackalloc float[4] { 1f, 0f, 0f, 0f };
         RECT rect;
         var wroteAny = false;
-        for (var i = 0; i < count; i++)
+        foreach (var region in windowFades.Entries)
         {
-            var r = rectangles[i];
+            var r = region.Rect;
             var left = Math.Clamp((int)MathF.Floor(r.X * scaleX), 0, (int)maskWidth);
             var top = Math.Clamp((int)MathF.Floor(r.Y * scaleY), 0, (int)maskHeight);
             var right = Math.Clamp((int)MathF.Ceiling(r.Z * scaleX), 0, (int)maskWidth);
@@ -729,9 +725,9 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
                 continue;
 
             rect = new RECT(left, top, right, bottom);
-            value[0] = values[i];
+            value[0] = region.Alpha / 255f;
             deviceContext1.Get()->ClearView((ID3D11View*)fadeMask.Rtv.Get(), value, &rect, 1);
-            wroteAny = true;
+            wroteAny |= region.Alpha < byte.MaxValue;
         }
         underUiFadeValid = wroteAny;
     }

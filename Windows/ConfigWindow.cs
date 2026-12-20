@@ -101,6 +101,8 @@ public sealed class ConfigWindow : Window, IDisposable
         }
         ImGuiComponents.HelpMarker(Loc.Get("ExcludeFlyTextHelp"));
 
+        DrawGroupHeader(Loc.Get("GroupEffectSuspension"));
+
         var followWindowFade = config.FollowWindowFade;
         if (ImGui.Checkbox(Loc.Get("FollowWindowFade"), ref followWindowFade))
         {
@@ -108,8 +110,6 @@ public sealed class ConfigWindow : Window, IDisposable
             config.Save();
         }
         ImGuiComponents.HelpMarker(Loc.Get("FollowWindowFadeHelp"));
-
-        DrawGroupHeader(Loc.Get("GroupEffectSuspension"));
 
         var skipFade = config.SkipUiFading;
         if (ImGui.Checkbox(Loc.Get("SkipUiFading"), ref skipFade))

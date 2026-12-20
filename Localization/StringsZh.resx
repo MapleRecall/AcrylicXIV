@@ -113,10 +113,10 @@
     <value>姓名板、血条和目标箭头不触发效果。其他窗口与其重叠时仍正常模糊。</value>
   </data>
   <data name="FollowWindowFade" xml:space="preserve">
-    <value>模糊随窗口淡入淡出</value>
+    <value>效果随窗口淡入淡出</value>
   </data>
   <data name="FollowWindowFadeHelp" xml:space="preserve">
-    <value>关闭窗口时模糊随之淡出（打开时随之淡入），不会在窗口消失后短暂残留。设为半透明的 HUD 元素后方的模糊也会相应变淡。</value>
+    <value>窗口开启或关闭时，效果随动画淡入或淡出。静态半透明 HUD 和重叠的非动画窗口保持原有效果。</value>
   </data>
   <data name="GroupNameplateExclusion" xml:space="preserve">
     <value>排除区域</value>

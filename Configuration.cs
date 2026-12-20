@@ -86,7 +86,7 @@ public class Configuration : IPluginConfiguration
     public bool ExcludeFlyText { get; set; } = false;
 
     /// <summary>
-    /// Fade the blur behind a window along with the window itself when it opens or closes.
+    /// Fade the effect along with a window when it opens or closes.
     /// </summary>
     public bool FollowWindowFade { get; set; } = true;
 

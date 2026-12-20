@@ -20,6 +20,7 @@ internal static unsafe class Program
         try
         {
             TestFrameQueue();
+            TestWindowFadeRegions();
             TestDrawEnvelope(&context);
             TestAllocationFailure(&context);
             TestTransientFrameFailure(&tls);
@@ -54,6 +55,41 @@ internal static unsafe class Program
         Check(drain.IsCompletedSuccessfully, "Drain did not complete after the last marker");
         Check(!injector.QueuePreUiMarker(first), "Shutdown accepted another pre marker");
         Check(!injector.TryTakePreUiFrameState(out _), "Rejected enqueue left an unmatched frame state");
+    }
+
+    private static void TestWindowFadeRegions()
+    {
+        static byte OpacityAt(WindowFadeRegions regions, float x, float y)
+        {
+            var alpha = byte.MaxValue;
+            foreach (var region in regions.Entries)
+            {
+                var rect = region.Rect;
+                if (x >= rect.X && x < rect.Z && y >= rect.Y && y < rect.W)
+                    alpha = region.Alpha;
+            }
+            return alpha;
+        }
+
+        var regions = new List<WindowFadeRegion>
+        {
+            new(new(0, 0, 12, 12), 185),
+            new(new(4, 0, 20, 12), 40),
+        };
+        Check(WindowFadeRegions.TryAddProtection(regions, 2, new(8, 5, 14, 14)),
+            "Overlapping steady window was not protected");
+        Check(!WindowFadeRegions.TryAddProtection(regions, 2, new(20, 0, 24, 12)),
+            "Touching windows should not require an overlap protection write");
+        var snapshot = new WindowFadeRegions(regions);
+        regions.Clear();
+        Check(OpacityAt(snapshot, 7, 3) == 185, "Low-alpha fade overwrote a stronger fade");
+        Check(OpacityAt(snapshot, 10, 8) == 255, "Fade punched through a steady window");
+        Check(OpacityAt(snapshot, 16, 8) == 40, "Fade-only region did not retain its own opacity");
+        Check(OpacityAt(snapshot, 20, 8) == 255, "Adjacent pixels were dimmed");
+        for (var i = 0; i < 65; i++)
+            regions.Add(new WindowFadeRegion(new(i * 2, 0, i * 2 + 1, 1), 40));
+        Check(OpacityAt(new WindowFadeRegions(regions), 128, 0) == 40, "Fade beyond the old cap was truncated");
+        Console.WriteLine("PASS: independent fade snapshot, max-opacity overlap, steady-window preservation, no padding, no 64-region truncation.");
     }
 
     private static void TestDrawEnvelope(Context* context)

@@ -113,10 +113,10 @@
     <value>Nameplates, HP bars, and target arrows do not trigger the effect. Other windows still blur normally where they overlap.</value>
   </data>
   <data name="FollowWindowFade" xml:space="preserve">
-    <value>Blur fades with each window</value>
+    <value>Effect fades with windows</value>
   </data>
   <data name="FollowWindowFadeHelp" xml:space="preserve">
-    <value>Fades the blur out with a window when you close it (and in when you open it), instead of leaving it behind for a moment. HUD elements you've set to be partly transparent will also get a lighter blur.</value>
+    <value>Fade the effect as windows open or close. Static HUD transparency and overlapping steady windows keep their usual effect.</value>
   </data>
   <data name="GroupNameplateExclusion" xml:space="preserve">
     <value>Excluded areas</value>
