@@ -85,6 +85,11 @@ public class Configuration : IPluginConfiguration
     /// <summary>Exclude _FlyText draws from the blur-trigger coverage independently of nameplate exclusion.</summary>
     public bool ExcludeFlyText { get; set; } = false;
 
+    /// <summary>
+    /// Fade the effect along with a window when it opens or closes.
+    /// </summary>
+    public bool FollowWindowFade { get; set; } = true;
+
     /// <summary>Enable the frosted-glass blur behind the UI. Off keeps only the material effects over the sharp scene.</summary>
     public bool BlurEnabled { get; set; } = true;
 

@@ -36,6 +36,8 @@ Open the settings window from the plugin installer, or:
 
 ## Notes
 
+- Window fades follow native opening and closing tweens without dimming static HUD elements. A steady overlapping window keeps its usual effect.
+
 - The blur only applies *beneath* the UI — it can't blur between overlapping windows.
 - All GPU work runs on the game's render thread, so it doesn't race the renderer.
 - REST effects run before scene capture through an invisible native UI beacon. Redirected native UI, including Gaolbreak, supplies coverage through observed render-target transitions. If a valid boundary or coverage source is unavailable, Acrylic skips the effect.

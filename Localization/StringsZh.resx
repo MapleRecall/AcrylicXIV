@@ -112,6 +112,12 @@
   <data name="ExcludeTargetNameplateHelp" xml:space="preserve">
     <value>姓名板、血条和目标箭头不触发效果。其他窗口与其重叠时仍正常模糊。</value>
   </data>
+  <data name="FollowWindowFade" xml:space="preserve">
+    <value>效果随窗口淡入淡出</value>
+  </data>
+  <data name="FollowWindowFadeHelp" xml:space="preserve">
+    <value>窗口开启或关闭时，效果随动画淡入或淡出。静态半透明 HUD 和重叠的非动画窗口保持原有效果。</value>
+  </data>
   <data name="GroupNameplateExclusion" xml:space="preserve">
     <value>排除区域</value>
   </data>

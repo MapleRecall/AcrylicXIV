@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -45,6 +47,8 @@ internal sealed unsafe class RenderHooks : IDisposable
     private bool injectingCoverageMarkers;
     private bool filteredCoverageFrame;
     private PreUiFrameState recordingFrame;
+    private readonly List<WindowFadeRegion> windowFadeScratch = new();
+    private long fadeCaptureErrorThrottle;
     private int excludedNamePlateDraws;
     private int excludedTargetCursorDraws;
     private int excludedFlyTextDraws;
@@ -279,6 +283,7 @@ internal sealed unsafe class RenderHooks : IDisposable
         var skipFade = config.SkipUiFading && isUiFading;
         var effectOpacity = UpdateUiFadeRecovery(config, isUiFading);
         var filter = !config.FullscreenTest && !config.DebugShowUiMask;
+        var followFade = filter && !skipFade && config.FollowWindowFade;
         return PreUiFrameState.Create(skipFade, effectOpacity) with
         {
             FrameId = recordingFrameId,
@@ -286,7 +291,102 @@ internal sealed unsafe class RenderHooks : IDisposable
             ExcludeFlyText = filter && config.ExcludeFlyText,
             BeaconCommandIndex = beaconCommandIndex,
             BeaconDrawCount = beaconDrawCount,
+            WindowFades = followFade && unitManager != null ? CaptureWindowFades(unitManager) : null,
         };
+    }
+
+    private WindowFadeRegions? CaptureWindowFades(RaptureAtkUnitManager* manager)
+    {
+        var regions = windowFadeScratch;
+        regions.Clear();
+        try
+        {
+            var device = Device.Instance();
+            var width = device != null ? device->Width : 0;
+            var height = device != null ? device->Height : 0;
+            if (width == 0 || height == 0)
+                return null;
+
+            foreach (ref var list in manager->AtkUnitManager.DepthLayers)
+            {
+                var count = Math.Min((int)list.Count, list.Entries.Length);
+                for (var i = 0; i < count; ++i)
+                {
+                    var addon = list.Entries[i].Value;
+                    var root = addon != null ? addon->RootNode : null;
+                    if (root == null || root->Color.A == byte.MaxValue)
+                        continue;
+                    var alpha = root->Color.A;
+                    if (addon->RootNodeTween.State != SimpleTweenState.Tweening)
+                        continue;
+
+                    // Addon visibility clears before the root's closing animation finishes.
+                    var visibility = addon->VisibilityState;
+                    var closing = (visibility & (AtkUnitBaseVisibilityState.Hide | AtkUnitBaseVisibilityState.TransitionComplete))
+                        == AtkUnitBaseVisibilityState.Hide;
+                    if (!addon->IsVisible && (!closing || alpha == 0))
+                        continue;
+                    if (!TryGetWindowFadeRect(addon, root, width, height, out var rect))
+                        continue;
+
+                    regions.Add(new WindowFadeRegion(rect, alpha));
+                }
+            }
+
+            var fadeCount = regions.Count;
+            if (fadeCount == 0)
+                return null;
+
+            // A steady, visible window must keep its effect regardless of its depth relative to the tween.
+            foreach (ref var list in manager->AtkUnitManager.DepthLayers)
+            {
+                var count = Math.Min((int)list.Count, list.Entries.Length);
+                for (var i = 0; i < count; ++i)
+                {
+                    var addon = list.Entries[i].Value;
+                    var root = addon != null ? addon->RootNode : null;
+                    if (root == null || !addon->IsVisible || root->Color.A == 0 ||
+                        (root->Color.A < byte.MaxValue && addon->RootNodeTween.State == SimpleTweenState.Tweening) ||
+                        !TryGetWindowFadeRect(addon, root, width, height, out var rect))
+                        continue;
+                    WindowFadeRegions.TryAddProtection(regions, fadeCount, rect);
+                }
+            }
+
+            return new WindowFadeRegions(regions);
+        }
+        catch (Exception ex)
+        {
+            if (fadeCaptureErrorThrottle++ % 600 == 0)
+                Plugin.Log.Error(ex, "Capturing window fades failed (throttled); rendering without fade masking.");
+            return null;
+        }
+    }
+
+    private static bool TryGetWindowFadeRect(AtkUnitBase* addon, AtkResNode* root, uint width, uint height,
+        out Vector4 rect)
+    {
+        rect = default;
+        if (!root->IsVisible())
+            return false;
+
+        ReadOnlySpan<byte> name = addon->Name;
+        var end = name.IndexOf((byte)0);
+        if (end >= 0)
+            name = name[..end];
+        if (name.SequenceEqual("NamePlate"u8) || name.SequenceEqual("_TargetCursor"u8) ||
+            name.SequenceEqual("_FlyText"u8) || name.SequenceEqual("ScreenLog"u8) || name.SequenceEqual("_ScreenLog"u8) ||
+            name.SequenceEqual("AcrylicXIVRestBeacon"u8) || name.SequenceEqual("GaolbreakRestBeacon"u8) ||
+            name.StartsWith("Fade"u8))
+            return false;
+
+        FFXIVClientStructs.FFXIV.Common.Math.Bounds bounds;
+        root->GetBounds(&bounds);
+        rect = new Vector4(MathF.Max(0, bounds.Pos1.X), MathF.Max(0, bounds.Pos1.Y),
+            MathF.Min(width, bounds.Pos2.X), MathF.Min(height, bounds.Pos2.Y));
+        var rectWidth = rect.Z - rect.X;
+        var rectHeight = rect.W - rect.Y;
+        return rectWidth > 0 && rectHeight > 0 && (rectWidth < width * 0.95f || rectHeight < height * 0.95f);
     }
 
     private void AtkServerDrawDetour(AtkServer* server, bool value)
@@ -510,7 +610,7 @@ internal sealed unsafe class RenderHooks : IDisposable
                     preBeaconIndex = frameState.BeaconCommandIndex;
                     preBeaconDraws = frameState.BeaconDrawCount;
                     filteredCoverageFrame = frameState.ExcludeAddons;
-                    HandlePreUiMarker(frameState.SkipEffect, frameState.EffectOpacity);
+                    HandlePreUiMarker(frameState.SkipEffect, frameState.EffectOpacity, frameState.WindowFades);
                 }
                 finally
                 {
@@ -660,7 +760,7 @@ internal sealed unsafe class RenderHooks : IDisposable
         return t * t * (3f - 2f * t);
     }
 
-    private void HandlePreUiMarker(bool skipEffect, float effectOpacity)
+    private void HandlePreUiMarker(bool skipEffect, float effectOpacity, WindowFadeRegions? windowFades)
     {
         preCaptureSucceeded = false;
         preSkipReason = "none";
@@ -708,7 +808,7 @@ internal sealed unsafe class RenderHooks : IDisposable
                 // This marker has one producer: the proven post-beacon boundary. A redirected current target
                 // changes only where we resolve the scene, never when it is captured.
                 var semanticTarget = preTargetKind != RenderTargetClassifier.TargetKind.SceneBackBuffer;
-                preCaptureSucceeded = BeginSceneCapture(config, effectOpacity, semanticTarget);
+                preCaptureSucceeded = BeginSceneCapture(config, effectOpacity, semanticTarget, windowFades);
                 if (preCaptureSucceeded)
                 {
                     preTargetKind = RenderTargetClassifier.TargetKind.SceneBackBuffer;
@@ -842,7 +942,8 @@ internal sealed unsafe class RenderHooks : IDisposable
         }
     }
 
-    private bool BeginSceneCapture(Configuration config, float effectOpacity, bool useSemanticSceneTarget)
+    private bool BeginSceneCapture(Configuration config, float effectOpacity, bool useSemanticSceneTarget,
+        WindowFadeRegions? windowFades)
     {
         if (config.FullscreenTest && config.DebugClear)
         {
@@ -853,7 +954,7 @@ internal sealed unsafe class RenderHooks : IDisposable
         }
 
         return renderer.BeginUnderUi(config, effectOpacity, useSemanticSceneTarget,
-            filteredCoverageFrame ? nativeCoverage : null) != 0;
+            filteredCoverageFrame ? nativeCoverage : null, windowFades) != 0;
     }
 
     private void LogRenderDiagnostics(Configuration config, RenderTargetClassifier.TargetKind postKind,

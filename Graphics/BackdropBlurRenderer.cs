@@ -56,6 +56,13 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
     // including foreign targets created by redirecting plugins. Only the alpha coverage is retained.
     private RenderTargetSlot uiMask;
     private bool uiMaskValid;
+
+    // Half-res mask that scales the blur down over windows that are fading in or out. It's 1 everywhere else.
+    // Windows are written in ascending opacity, so overlapping regions retain the strongest effect.
+    private RenderTargetSlot fadeMask;
+    private bool underUiFadeValid;
+    private ComPtr<ID3D11DeviceContext1> deviceContext1;
+    private bool deviceContext1Unavailable;
     private int uiMaskTargetCount;
 
     // Resolution-matched debug visualization, updated from either the unioned redirected mask or native
@@ -159,7 +166,7 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
         public float UseBlurCoverage;
         public float EffectOpacity;
         public float UiCoverageInRed;
-        public float Padding2;
+        public float UseFadeMask;
         public float Padding3;
     }
 
@@ -271,7 +278,7 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
     /// can accumulate coverage. If another plugin redirects UI, the presented scene RGB remains sharp.
     /// </summary>
     public nint BeginUnderUi(Configuration config, float effectOpacity = 1f, bool useSemanticSceneTarget = false,
-        NativeUiCoverageCapture? coverageCapture = null)
+        NativeUiCoverageCapture? coverageCapture = null, WindowFadeRegions? windowFades = null)
     {
         InvalidateUnderUiCapture();
         underUiEffectOpacity = Math.Clamp(effectOpacity, 0f, 1f);
@@ -326,6 +333,10 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
             if (!coverageDiagnostic && !useSharpAsBlur &&
                 !blur.Ensure(device, sharp.Width, sharp.Height, sharp.Format))
                 return 0;
+
+            // Failure only disables fade masking for this frame; the main blur pipeline remains usable.
+            if (!coverageDiagnostic)
+                RenderFadeMask(device, context, sharp.Width, sharp.Height, windowFades);
 
             // Keep a sharp copy for the compose stage.
             context->CopyResource((ID3D11Resource*)sharp.Texture.Get(), res);
@@ -598,6 +609,7 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
     private nint ComposeUnderUiCore(Configuration config, bool maskOnly)
     {
         var useBlurCoverage = blurCoverage != null;
+        var useFadeMask = underUiFadeValid;
         var effectOpacity = underUiEffectOpacity;
 
         var deviceStruct = Device.Instance();
@@ -647,10 +659,12 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
             var constants = ComposeConstants(config, sharp.Width, sharp.Height, useBlurCoverage,
                 fullscreenStateSrv != null, effectOpacity);
             constants.UiCoverageInRed = maskOnly ? 1f : 0f;
+            constants.UseFadeMask = useFadeMask ? 1f : 0f;
             CaptureAndRender(context, rtv, sharp.Width, sharp.Height, pixelShaderComposeUnderUi.Get(),
                 blendOpaque.Get(), color, constants,
                 sharp.Srv.Get(), useSharpAsBlur ? sharp.Srv.Get() : blur.Srv.Get(),
-                blurCoverage, fullscreenStateSrv, maskOnly ? coverage : null);
+                blurCoverage, fullscreenStateSrv, maskOnly ? coverage : null,
+                useFadeMask ? fadeMask.Srv.Get() : null);
 
             return (nint)res;
         }
@@ -669,6 +683,7 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
         underUiCaptureValid = false;
         underUiCoverageDiagnostic = false;
         underUiEffectOpacity = 1f;
+        underUiFadeValid = false;
         blurCoverage = null;
         uiMaskValid = false;
         uiMaskTargetCount = 0;
@@ -676,14 +691,72 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
         underUiCaptureRtvRef.Dispose();
     }
 
+    private void RenderFadeMask(ID3D11Device* device, ID3D11DeviceContext* context,
+        uint fullWidth, uint fullHeight, WindowFadeRegions? windowFades)
+    {
+        underUiFadeValid = false;
+        if (windowFades == null || fullWidth == 0 || fullHeight == 0)
+            return;
+
+        var maskWidth = Math.Max(1u, (fullWidth + 1) / 2);
+        var maskHeight = Math.Max(1u, (fullHeight + 1) / 2);
+        if (!fadeMask.Ensure(device, maskWidth, maskHeight, DXGI_FORMAT.DXGI_FORMAT_R8_UNORM))
+            return;
+        if (!EnsureDeviceContext1(context))
+            return;
+
+        // R8 only consumes the first component. Clear last frame's rectangles back to full blur first.
+        var one = stackalloc float[4] { 1f, 0f, 0f, 0f };
+        context->ClearRenderTargetView(fadeMask.Rtv.Get(), one);
+
+        var scaleX = maskWidth / (float)fullWidth;
+        var scaleY = maskHeight / (float)fullHeight;
+        var value = stackalloc float[4] { 1f, 0f, 0f, 0f };
+        RECT rect;
+        var wroteAny = false;
+        foreach (var region in windowFades.Entries)
+        {
+            var r = region.Rect;
+            var left = Math.Clamp((int)MathF.Floor(r.X * scaleX), 0, (int)maskWidth);
+            var top = Math.Clamp((int)MathF.Floor(r.Y * scaleY), 0, (int)maskHeight);
+            var right = Math.Clamp((int)MathF.Ceiling(r.Z * scaleX), 0, (int)maskWidth);
+            var bottom = Math.Clamp((int)MathF.Ceiling(r.W * scaleY), 0, (int)maskHeight);
+            if (left >= right || top >= bottom)
+                continue;
+
+            rect = new RECT(left, top, right, bottom);
+            value[0] = region.Alpha / 255f;
+            deviceContext1.Get()->ClearView((ID3D11View*)fadeMask.Rtv.Get(), value, &rect, 1);
+            wroteAny |= region.Alpha < byte.MaxValue;
+        }
+        underUiFadeValid = wroteAny;
+    }
+
+    // ClearView (used to draw the fade mask rectangles) needs ID3D11DeviceContext1.
+    private bool EnsureDeviceContext1(ID3D11DeviceContext* context)
+    {
+        if (deviceContext1.Get() == null && !deviceContext1Unavailable)
+        {
+            fixed (Guid* iid = &IID.IID_ID3D11DeviceContext1)
+            {
+                if (context->QueryInterface(iid, (void**)deviceContext1.GetAddressOf()).FAILED)
+                {
+                    deviceContext1Unavailable = true;
+                    Plugin.Log.Warning("ID3D11DeviceContext1 is unavailable; fade masking is disabled.");
+                }
+            }
+        }
+        return deviceContext1.Get() != null;
+    }
+
     private void CaptureAndRender(ID3D11DeviceContext* context, ID3D11RenderTargetView* rtv,
         uint targetWidth, uint targetHeight, ID3D11PixelShader* ps, ID3D11BlendState* blend,
         ID3D11ShaderResourceView* srv0, in BlurConstants constants,
         ID3D11ShaderResourceView* srv1 = null, ID3D11ShaderResourceView* srv2 = null,
         ID3D11ShaderResourceView* srv3 = null, ID3D11ShaderResourceView* srv4 = null,
-        ID3D11ShaderResourceView* srv5 = null)
+        ID3D11ShaderResourceView* srv5 = null, ID3D11ShaderResourceView* srv6 = null)
     {
-        var srvCount = srv5 != null ? 6 : srv4 != null ? 5 : srv3 != null ? 4 : srv2 != null ? 3 : srv1 != null ? 2 : 1;
+        var srvCount = srv6 != null ? 7 : srv5 != null ? 6 : srv4 != null ? 5 : srv3 != null ? 4 : srv2 != null ? 3 : srv1 != null ? 2 : 1;
 
         // --- Capture the pipeline state we are about to clobber (each Get* AddRefs; released after restore). ---
         var oldRtvs = stackalloc ID3D11RenderTargetView*[8];
@@ -731,7 +804,7 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
         ID3D11DomainShader* oldDs = null;
         context->DSGetShader(&oldDs, null, null);
 
-        var oldSrvs = stackalloc ID3D11ShaderResourceView*[6];
+        var oldSrvs = stackalloc ID3D11ShaderResourceView*[7];
         context->PSGetShaderResources(0, (uint)srvCount, oldSrvs);
 
         ID3D11SamplerState* oldSampler = null;
@@ -776,13 +849,14 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
             context->HSSetShader(null, null, 0);
             context->DSSetShader(null, null, 0);
 
-            var srvs = stackalloc ID3D11ShaderResourceView*[6];
+            var srvs = stackalloc ID3D11ShaderResourceView*[7];
             srvs[0] = srv0;
             srvs[1] = srv1;
             srvs[2] = srv2;
             srvs[3] = srv3;
             srvs[4] = srv4;
             srvs[5] = srv5;
+            srvs[6] = srv6;
             context->PSSetShaderResources(0, (uint)srvCount, srvs);
 
             var samplers = stackalloc ID3D11SamplerState*[1];
@@ -1345,6 +1419,8 @@ internal sealed unsafe class BackdropBlurRenderer : IDisposable
         gaussTemp.Dispose();
         for (var i = 0; i < 2; i++) fullscreenStates[i].Dispose();
         uiMask.Dispose();
+        fadeMask.Dispose();
+        deviceContext1.Dispose();
         ReleaseDebugUiCoveragePreview();
         blur.Dispose();
         sharp.Dispose();
@@ -1376,6 +1452,7 @@ Texture2D BlurTexture  : register(t2);
 Texture2D BlurCoverage : register(t3);
 Texture2D FullscreenState : register(t4);
 Texture2D UiCoverage : register(t5);
+Texture2D FadeMask : register(t6);
 SamplerState SceneSampler : register(s0);
 
 cbuffer BlurConstants : register(b0)
@@ -1405,7 +1482,8 @@ cbuffer BlurConstants : register(b0)
     float  UseBlurCoverage;
     float  EffectOpacity;
     float UiCoverageInRed;
-    float2 ConstantsPadding;
+    float  UseFadeMask;
+    float  ConstantsPadding;
 };
 
 struct VsOut
@@ -1551,6 +1629,11 @@ float4 PsComposeUnderUi(VsOut input) : SV_Target
         }
 
         remapped *= EffectOpacity;
+
+        // UI alpha only tells us whether a window is there, and past MaskEnd it's all-or-nothing, so a window
+        // that's halfway faded out still gets full blur. Scale by the window's actual opacity instead.
+        if (UseFadeMask > 0.5)
+            remapped *= FadeMask.Sample(SceneSampler, input.uv).r;
 
     }
 

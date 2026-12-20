@@ -103,6 +103,14 @@ public sealed class ConfigWindow : Window, IDisposable
 
         DrawGroupHeader(Loc.Get("GroupEffectSuspension"));
 
+        var followWindowFade = config.FollowWindowFade;
+        if (ImGui.Checkbox(Loc.Get("FollowWindowFade"), ref followWindowFade))
+        {
+            config.FollowWindowFade = followWindowFade;
+            config.Save();
+        }
+        ImGuiComponents.HelpMarker(Loc.Get("FollowWindowFadeHelp"));
+
         var skipFade = config.SkipUiFading;
         if (ImGui.Checkbox(Loc.Get("SkipUiFading"), ref skipFade))
         {

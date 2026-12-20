@@ -112,6 +112,12 @@
   <data name="ExcludeTargetNameplateHelp" xml:space="preserve">
     <value>Nameplates, HP bars, and target arrows do not trigger the effect. Other windows still blur normally where they overlap.</value>
   </data>
+  <data name="FollowWindowFade" xml:space="preserve">
+    <value>Effect fades with windows</value>
+  </data>
+  <data name="FollowWindowFadeHelp" xml:space="preserve">
+    <value>Fade the effect as windows open or close. Static HUD transparency and overlapping steady windows keep their usual effect.</value>
+  </data>
   <data name="GroupNameplateExclusion" xml:space="preserve">
     <value>Excluded areas</value>
   </data>
