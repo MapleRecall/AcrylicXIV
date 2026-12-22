@@ -27,7 +27,8 @@ internal static unsafe class Program
             TestImmediateConsumption(&context);
             TestConcurrentDrain();
             TestAddonFiltering();
-            Console.WriteLine("PASS: frame snapshots, allocation recovery, typed post-frame failures, immediate consumption, concurrent drain, shutdown rejection, independent addon attribution.");
+            TestSceneCaptureBoundary();
+            Console.WriteLine("PASS: frame snapshots, allocation recovery, typed post-frame failures, immediate consumption, concurrent drain, shutdown rejection, independent addon attribution, scene capture placement.");
         }
         finally { ThreadLocals.Current = null; Context.Reset(); }
     }
@@ -235,6 +236,63 @@ internal static unsafe class Program
         Check(!tracker.IsExcluded(&fly, enabled) && !tracker.IsExcluded(&nested, enabled), "Stale command addresses survived Draw");
         tracker.Dispose();
         Check(lifecycle.ListenerCount == 0, "Addon callbacks leaked after disposal");
+    }
+
+    private static void TestSceneCaptureBoundary()
+    {
+        const uint depth = 0x100;
+        var lifecycle = new TestLifecycle();
+        using var tracker = new UiAddonCommandTracker(lifecycle);
+        AtkUICommand Draw(uint priority) => new() { Type = AtkUICommandType.DrawTriangleList, PriorityFlags = priority };
+        var beacon = Draw(depth);
+        var plainBeacon = Draw(0);
+        var sentinel = new AtkUICommand { Type = AtkUICommandType.ClipMask };
+        var mask = sentinel;
+        var clip = new AtkUICommand { Type = AtkUICommandType.ClipRect };
+        var plate = Draw(depth);
+        var plate2 = Draw(depth);
+        var targetPlate = Draw(0);
+        var cursor = Draw(depth);
+        var fly = Draw(depth);
+        var window = Draw(0);
+        var bubble = Draw(depth);
+        var unknown = Draw(0x200);
+        Record(tracker, lifecycle, "NamePlate", &plate);
+        Record(tracker, lifecycle, "NamePlate", &plate2);
+        Record(tracker, lifecycle, "NamePlate", &targetPlate);
+        Record(tracker, lifecycle, "NamePlate", &unknown);
+        Record(tracker, lifecycle, "_TargetCursor", &cursor);
+        Record(tracker, lifecycle, "_FlyText", &fly);
+        var frame = PreUiFrameState.Create(false, 1) with { ExcludeNameplates = true };
+
+        void Expect(string message, int expected, in PreUiFrameState state, params nint[] commands)
+        {
+            var entries = new AtkUICommandEntry[commands.Length];
+            for (var i = 0; i < commands.Length; i++) entries[i].Command = (AtkUICommand*)commands[i];
+            var actual = SceneCaptureBoundary.Find(entries, 1, tracker, state);
+            Check(actual == expected, $"{message}: expected {expected}, got {actual}");
+        }
+
+        nint b = (nint)(&beacon), s = (nint)(&sentinel), p = (nint)(&plate), p2 = (nint)(&plate2), w = (nint)(&window);
+        Expect("Nameplates stayed out of the captured scene", 3, frame, b, s, p, p2, w);
+        Expect("Clip state between nameplates stopped the capture", 5, frame, b, s, (nint)(&clip), p, 0, p2, (nint)(&clip), w);
+        Expect("Target cursor was not treated like nameplates", 3, frame, b, s, p, (nint)(&cursor), w);
+        // Ordinary UI executes after every depth-priority draw, so being earlier in the list does not matter.
+        Expect("Ordinary UI ahead of the nameplates stopped the capture", 3, frame, b, s, w, p, w);
+        // The sentinel must keep the depth band: behind the target's plate it would run after later depth UI.
+        Expect("Capture followed an ordinary-priority nameplate", 2, frame, b, s, p, (nint)(&targetPlate), w);
+        Expect("Capture moved for an ordinary-priority nameplate alone", 1, frame, b, s, (nint)(&targetPlate), w);
+        Expect("Capture passed depth UI that needs coverage", 2, frame, b, s, p, (nint)(&bubble), p2);
+        Expect("Capture passed leading depth UI that needs coverage", 1, frame, b, s, (nint)(&bubble), p);
+        Expect("Capture passed a ClipMask", 2, frame, b, s, p, (nint)(&mask), p2);
+        Expect("Capture passed a leading ClipMask", 1, frame, b, s, (nint)(&mask), p);
+        Expect("Capture passed an unknown priority band", 2, frame, b, s, p, (nint)(&unknown), p2);
+        Expect("Capture moved without a depth-priority beacon", 1, frame, (nint)(&plainBeacon), s, p, w);
+        Expect("Capture moved without any excluded draw", 1, frame, b, s, (nint)(&clip), w);
+        Expect("Capture moved past the end", 1, frame, b, s);
+        Expect("Floating text setting was ignored", 2, frame, b, s, p, (nint)(&fly), p2);
+        Expect("Excluded floating text stopped the capture", 4, frame with { ExcludeFlyText = true }, b, s, p, (nint)(&fly), p2, w);
+        Expect("Nameplates moved the capture while allowed to blur", 1, PreUiFrameState.Create(false, 1), b, s, p, w);
     }
 
     private static void Record(UiAddonCommandTracker tracker, TestLifecycle lifecycle, string addon, AtkUICommand* command)

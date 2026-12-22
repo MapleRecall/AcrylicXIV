@@ -245,12 +245,22 @@ internal sealed unsafe class RenderHooks : IDisposable
             coverageEntries = resized;
             coverageEntriesCapacity = needed;
         }
+        var entries = new ReadOnlySpan<AtkUICommandEntry>(oldList, (int)oldCount);
+        var captureFrom = -1;
+        for (var i = 0; i < entries.Length && captureFrom < 0; i++)
+            if (entries[i].Command == (AtkUICommand*)beaconBoundaryCommand)
+                captureFrom = i;
+        var captureAfter = captureFrom < 0 ? -1
+            : SceneCaptureBoundary.Find(entries, captureFrom, addonCommands, recordingFrame);
+
         var outputIndex = 0;
         var recording = false;
         for (var i = 0; i < oldCount; i++)
         {
             var entry = oldList[i];
             var command = entry.Command;
+            if (i == captureFrom && captureAfter != captureFrom)
+                continue; // Re-emitted below, behind the excluded draws that belong in the captured scene.
             var eligible = command != null && (uint)command->Type > (uint)AtkUICommandType.ClipRect &&
                 !addonCommands.IsExcluded(command, recordingFrame) && !restBeacon.IsBeaconCommand(command);
             if (eligible != recording)
@@ -260,6 +270,11 @@ internal sealed unsafe class RenderHooks : IDisposable
                 recording = eligible;
             }
             coverageEntries[outputIndex++] = entry;
+            if (i == captureAfter && captureAfter != captureFrom)
+            {
+                coverageEntries[outputIndex] = entry;
+                coverageEntries[outputIndex++].Command = (AtkUICommand*)beaconBoundaryCommand;
+            }
         }
         if (recording)
         {

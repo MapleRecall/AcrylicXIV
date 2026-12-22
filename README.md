@@ -20,7 +20,7 @@ AcrylicXIV captures the scene at a native UI command boundary, prepares blur off
 - **Transparency-aware** — start / full alpha thresholds control how UI opacity fades the blur in.
 - **Skip full-screen covers** — keep maps, menus and loading screens sharp, then fade acrylic smoothly back in.
 - **Skip UI fades** — use the game's native fade state to keep zone transitions sharp, with an adjustable recovery fade.
-- **Exclude nameplates** — prevent nameplates, HP bars, and target arrows from triggering the effect; overlapping windows can still blur.
+- **Exclude nameplates** — prevent nameplates, HP bars, and target arrows from triggering the effect. Windows still blur the ones behind them, except for the current target's nameplate, which the game draws together with ordinary UI.
 - **Exclude floating text** — independently prevent floating text from triggering the effect.
 
 ## Usage
