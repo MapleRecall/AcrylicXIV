@@ -38,7 +38,12 @@ namespace Dalamud.Plugin.Services
 namespace FFXIVClientStructs.FFXIV.Component.GUI
 {
     public enum AtkUICommandType : uint { ClipMask = 1, ClipRect = 2, DrawTriangleList = 0x20 }
-    public struct AtkUICommand { public AtkUICommandType Type; }
+    [StructLayout(LayoutKind.Explicit, Size = 0x40)]
+    public struct AtkUICommand
+    {
+        [FieldOffset(0)] public AtkUICommandType Type;
+        [FieldOffset(0x30)] public uint PriorityFlags;
+    }
     public unsafe struct AtkUICommandEntry { public AtkUICommand* Command; }
 }
 

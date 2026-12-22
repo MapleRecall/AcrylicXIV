@@ -11,5 +11,6 @@
     <Compile Include="../../Graphics/WindowFadeRegions.cs" Link="Production/WindowFadeRegions.cs" />
     <Compile Include="../../Graphics/RenderPipelineInjector.cs" Link="Production/RenderPipelineInjector.cs" />
     <Compile Include="../../Graphics/UiAddonCommandTracker.cs" Link="Production/UiAddonCommandTracker.cs" />
+    <Compile Include="../../Graphics/SceneCaptureBoundary.cs" Link="Production/SceneCaptureBoundary.cs" />
   </ItemGroup>
 </Project>

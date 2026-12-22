@@ -1583,6 +1583,12 @@ float ValueNoise(float2 p)
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
 }
 
+// How much the UI changed the sharp background at this pixel: 0 = not at all.
+float UiChange(int2 pixel)
+{
+    return smoothstep(0.0, 0.003, length(SceneTexture.Load(int3(pixel, 0)).rgb - SharpTexture.Load(int3(pixel, 0)).rgb));
+}
+
 // Compose the 'only under the UI' result.
 //   t0 = native UI over the unchanged sharp scene, with UI coverage in alpha.
 //   t1 = SceneSharp; t2 = SceneBlur. For ordinary source-over UI blending:
@@ -1616,7 +1622,20 @@ float4 PsComposeUnderUi(VsOut input) : SV_Target
         // Reject 'phantom' coverage: some UI image nodes write back-buffer alpha while staying visually transparent
         // (they don't change RGB) -- e.g. Bard/Astrologian/Monk job-gauge frames -- which would otherwise blur an
         // empty rectangle. Trust coverage only where the UI actually changed the sharp background it drew over.
-        float uiChanged = UiCoverageInRed > 0.5 ? 1.0 : smoothstep(0.0, 0.003, length(composited.rgb - sharp));
+        // A background pixel that already has the window's colour (a nameplate's black outline behind a dark window)
+        // doesn't change either, so also look at close neighbours with the same coverage: a real window changed those.
+        int2 pixel = int2(input.pos.xy);
+        float uiChanged = UiCoverageInRed > 0.5 ? 1.0 : UiChange(pixel);
+        [branch] if (uiChanged < 1.0 && remapped > 0.0)
+        {
+            [loop] for (int i = 0; i < 8; i++)
+            {
+                int reach = 1 + (i >> 2);
+                int2 neighbour = pixel + ((i & 1) ? reach : -reach) * ((i & 2) ? int2(0, 1) : int2(1, 0));
+                if (abs(SceneTexture.Load(int3(neighbour, 0)).a - composited.a) < 0.01)
+                    uiChanged = max(uiChanged, UiChange(neighbour));
+            }
+        }
         rawCoverage *= uiChanged;
         remapped *= uiChanged;
 
