@@ -2,6 +2,24 @@
 // ABI or GPU emulation; the production sources are compiled unchanged against this small test surface.
 using System.Runtime.InteropServices;
 
+namespace Dalamud.Hooking
+{
+    public sealed class Hook<T>(nint address) : IDisposable where T : Delegate
+    {
+        public nint Address => address;
+        public bool Enabled { get; private set; }
+        public bool Disposed { get; private set; }
+        public bool FailEnable { get; init; }
+        public void Enable()
+        {
+            if (FailEnable || Enabled || Disposed) throw new InvalidOperationException();
+            Enabled = true;
+        }
+        public void Disable() => Enabled = false;
+        public void Dispose() { Disable(); Disposed = true; }
+    }
+}
+
 namespace Dalamud.Game.Addon.Lifecycle
 {
     public enum AddonEvent { PreDraw, PostDraw }

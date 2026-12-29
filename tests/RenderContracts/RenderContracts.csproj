@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Graphics/CoverageDrawHook.cs" Link="Production/CoverageDrawHook.cs" />
     <Compile Include="../../Graphics/PreUiFrameState.cs" Link="Production/PreUiFrameState.cs" />
     <Compile Include="../../Graphics/WindowFadeRegions.cs" Link="Production/WindowFadeRegions.cs" />
     <Compile Include="../../Graphics/RenderPipelineInjector.cs" Link="Production/RenderPipelineInjector.cs" />
