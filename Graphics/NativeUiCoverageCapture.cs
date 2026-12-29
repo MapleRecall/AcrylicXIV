@@ -20,10 +20,11 @@ internal sealed unsafe class NativeUiCoverageCapture : IDisposable
     private delegate void DrawIndexedDelegate(ID3D11DeviceContext* context, uint count, uint start, int baseVertex);
     private delegate void DrawInstancedDelegate(ID3D11DeviceContext* context, uint count, uint instances, uint start, uint startInstance);
     private delegate void DrawIndexedInstancedDelegate(ID3D11DeviceContext* context, uint count, uint instances, uint start, int baseVertex, uint startInstance);
-    private Hook<DrawDelegate>? drawHook;
-    private Hook<DrawIndexedDelegate>? drawIndexedHook;
-    private Hook<DrawInstancedDelegate>? drawInstancedHook;
-    private Hook<DrawIndexedInstancedDelegate>? drawIndexedInstancedHook;
+    private readonly IGameInteropProvider interop;
+    private CoverageDrawHook<DrawDelegate>? drawHook;
+    private CoverageDrawHook<DrawIndexedDelegate>? drawIndexedHook;
+    private CoverageDrawHook<DrawInstancedDelegate>? drawInstancedHook;
+    private CoverageDrawHook<DrawIndexedInstancedDelegate>? drawIndexedInstancedHook;
     private readonly ID3D11DeviceContext* gameContext;
     private readonly Dictionary<nint, BlendCopy> blends = new();
     private readonly Dictionary<nint, DepthCopy> depths = new();
@@ -58,16 +59,17 @@ internal sealed unsafe class NativeUiCoverageCapture : IDisposable
 
     internal NativeUiCoverageCapture(IGameInteropProvider interop)
     {
+        this.interop = interop;
         var device = Device.Instance();
         gameContext = device != null ? (ID3D11DeviceContext*)device->D3D11DeviceContext : null;
-        if (gameContext == null) return;
+        if (gameContext == null || gameContext->lpVtbl == null) return;
         try
         {
-            // ID3D11DeviceContext's published COM method slots. No game signatures or shader hashes.
-            drawHook = interop.HookFromAddress<DrawDelegate>((nint)gameContext->lpVtbl[13], DrawDetour);
-            drawIndexedHook = interop.HookFromAddress<DrawIndexedDelegate>((nint)gameContext->lpVtbl[12], DrawIndexedDetour);
-            drawInstancedHook = interop.HookFromAddress<DrawInstancedDelegate>((nint)gameContext->lpVtbl[21], DrawInstancedDetour);
-            drawIndexedInstancedHook = interop.HookFromAddress<DrawIndexedInstancedDelegate>((nint)gameContext->lpVtbl[20], DrawIndexedInstancedDetour);
+            var entries = ReadDrawEntries();
+            drawHook = new(entries.Draw, CreateDrawHook);
+            drawIndexedHook = new(entries.Indexed, CreateDrawIndexedHook);
+            drawInstancedHook = new(entries.Instanced, CreateDrawInstancedHook);
+            drawIndexedInstancedHook = new(entries.IndexedInstanced, CreateDrawIndexedInstancedHook);
         }
         catch (Exception ex)
         {
@@ -76,22 +78,38 @@ internal sealed unsafe class NativeUiCoverageCapture : IDisposable
         }
     }
 
+    private (nint Draw, nint Indexed, nint Instanced, nint IndexedInstanced) ReadDrawEntries()
+    {
+        var table = gameContext->lpVtbl;
+        return ((nint)table[13], (nint)table[12], (nint)table[21], (nint)table[20]);
+    }
+
     internal void SetEnabled(bool value)
     {
-        value &= Ready;
-        if (enabled == value) return;
-        if (valid) throw new InvalidOperationException("Coverage hooks may only change between captures.");
-        if (value)
+        if (!Ready) return;
+        if (valid)
         {
-            drawHook!.Enable(); drawIndexedHook!.Enable();
-            drawInstancedHook!.Enable(); drawIndexedInstancedHook!.Enable();
+            if (enabled == value) return;
+            throw new InvalidOperationException("Coverage hooks may only change between captures.");
         }
-        else
+
+        // Flush can switch entries in place. Recheck both render boundaries even when already enabled.
+        var device = value ? Device.Instance() : null;
+        value = device != null && device->D3D11DeviceContext == gameContext && gameContext->lpVtbl != null;
+        var entries = value ? ReadDrawEntries() : default;
+        try
         {
-            drawHook!.Disable(); drawIndexedHook!.Disable();
-            drawInstancedHook!.Disable(); drawIndexedInstancedHook!.Disable();
+            drawHook!.Update(value, entries.Draw);
+            drawIndexedHook!.Update(value, entries.Indexed);
+            drawInstancedHook!.Update(value, entries.Instanced);
+            drawIndexedInstancedHook!.Update(value, entries.IndexedInstanced);
+            enabled = value;
         }
-        enabled = value;
+        catch (Exception ex)
+        {
+            enabled = false;
+            if (errorThrottle++ % 600 == 0) Plugin.Log.Error(ex, "Updating UI coverage hooks failed (throttled).");
+        }
     }
 
     internal bool BeginFrame(uint sceneWidth, uint sceneHeight)
@@ -133,34 +151,77 @@ internal sealed unsafe class NativeUiCoverageCapture : IDisposable
     internal void SetDrawActive(bool value) => active = value && valid;
     internal void Invalidate() { active = false; valid = false; }
 
-    private void DrawDetour(ID3D11DeviceContext* context, uint count, uint start)
+    private Hook<DrawDelegate> CreateDrawHook(nint entry)
     {
-        Mirror(context, 0, count, 0, start, 0, 0);
-        drawHook!.Original(context, count, start);
+        Hook<DrawDelegate>? hook = null;
+        hook = interop.HookFromAddress<DrawDelegate>(entry, (context, count, start) =>
+        {
+            var original = hook!.Original;
+            using var scope = Capture(context, original, count, 0, start, 0, 0);
+            original(context, count, start);
+        });
+        return hook;
     }
-    private void DrawIndexedDetour(ID3D11DeviceContext* context, uint count, uint start, int baseVertex)
+
+    private Hook<DrawIndexedDelegate> CreateDrawIndexedHook(nint entry)
     {
-        Mirror(context, 1, count, 0, start, baseVertex, 0);
-        drawIndexedHook!.Original(context, count, start, baseVertex);
+        Hook<DrawIndexedDelegate>? hook = null;
+        hook = interop.HookFromAddress<DrawIndexedDelegate>(entry, (context, count, start, baseVertex) =>
+        {
+            var original = hook!.Original;
+            using var scope = Capture(context, original, count, 0, start, baseVertex, 0);
+            original(context, count, start, baseVertex);
+        });
+        return hook;
     }
-    private void DrawInstancedDetour(ID3D11DeviceContext* context, uint count, uint instances, uint start, uint startInstance)
+
+    private Hook<DrawInstancedDelegate> CreateDrawInstancedHook(nint entry)
     {
-        Mirror(context, 2, count, instances, start, 0, startInstance);
-        drawInstancedHook!.Original(context, count, instances, start, startInstance);
+        Hook<DrawInstancedDelegate>? hook = null;
+        hook = interop.HookFromAddress<DrawInstancedDelegate>(entry, (context, count, instances, start, startInstance) =>
+        {
+            var original = hook!.Original;
+            using var scope = Capture(context, original, count, instances, start, 0, startInstance);
+            original(context, count, instances, start, startInstance);
+        });
+        return hook;
     }
-    private void DrawIndexedInstancedDetour(ID3D11DeviceContext* context, uint count, uint instances, uint start, int baseVertex, uint startInstance)
+
+    private Hook<DrawIndexedInstancedDelegate> CreateDrawIndexedInstancedHook(nint entry)
     {
-        Mirror(context, 3, count, instances, start, baseVertex, startInstance);
-        drawIndexedInstancedHook!.Original(context, count, instances, start, baseVertex, startInstance);
+        Hook<DrawIndexedInstancedDelegate>? hook = null;
+        hook = interop.HookFromAddress<DrawIndexedInstancedDelegate>(entry, (context, count, instances, start, baseVertex, startInstance) =>
+        {
+            var original = hook!.Original;
+            using var scope = Capture(context, original, count, instances, start, baseVertex, startInstance);
+            original(context, count, instances, start, baseVertex, startInstance);
+        });
+        return hook;
     }
 
     [InlineArray(8)] private struct TargetViews { internal nint first; }
 
-    private void Mirror(ID3D11DeviceContext* context, int kind, uint count, uint instances,
+    // A post-flush entry can forward to the other hooked entry during the visible draw.
+    private readonly ref struct CaptureScope(NativeUiCoverageCapture? owner)
+    {
+        public void Dispose()
+        {
+            if (owner != null) owner.active = owner.valid;
+        }
+    }
+
+    private CaptureScope Capture(ID3D11DeviceContext* context, Delegate original, uint count, uint instances,
         uint start, int baseVertex, uint startInstance)
     {
-        if (!active || context != gameContext || !valid) return;
-        active = false; // Our own draw, and any nested draw from an addon such as ReShade, cannot recurse.
+        if (!active || context != gameContext || !valid) return default;
+        active = false;
+        Mirror(context, original, count, instances, start, baseVertex, startInstance);
+        return new(this);
+    }
+
+    private void Mirror(ID3D11DeviceContext* context, Delegate original, uint count, uint instances,
+        uint start, int baseVertex, uint startInstance)
+    {
         TargetViews oldTargets = default;
         ID3D11DepthStencilView* dsv = null;
         ID3D11BlendState* blend = null;
@@ -191,12 +252,12 @@ internal sealed unsafe class NativeUiCoverageCapture : IDisposable
             bound = true;
             // Draw before the visible draw so its depth/stencil writes cannot hide our coverage. Capture uses
             // the same tests but never modifies the game's depth or stencil. All other shader/clip state stays.
-            switch (kind)
+            switch (original)
             {
-                case 0: drawHook!.Original(context, count, start); break;
-                case 1: drawIndexedHook!.Original(context, count, start, baseVertex); break;
-                case 2: drawInstancedHook!.Original(context, count, instances, start, startInstance); break;
-                case 3: drawIndexedInstancedHook!.Original(context, count, instances, start, baseVertex, startInstance); break;
+                case DrawDelegate draw: draw(context, count, start); break;
+                case DrawIndexedDelegate draw: draw(context, count, start, baseVertex); break;
+                case DrawInstancedDelegate draw: draw(context, count, instances, start, startInstance); break;
+                case DrawIndexedInstancedDelegate draw: draw(context, count, instances, start, baseVertex, startInstance); break;
             }
             Draws++;
         }
@@ -218,7 +279,6 @@ internal sealed unsafe class NativeUiCoverageCapture : IDisposable
             if (blend != null) blend->Release();
             if (depth != null) depth->Release();
             if (resource != null) resource->Release();
-            active = valid;
         }
     }
 

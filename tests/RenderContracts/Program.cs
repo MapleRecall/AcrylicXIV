@@ -1,5 +1,6 @@
 using AcrylicXIV.Graphics;
 using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -21,6 +22,7 @@ internal static unsafe class Program
         {
             TestFrameQueue();
             TestWindowFadeRegions();
+            TestCoverageDrawHooks();
             TestDrawEnvelope(&context);
             TestAllocationFailure(&context);
             TestTransientFrameFailure(&tls);
@@ -92,6 +94,43 @@ internal static unsafe class Program
             regions.Add(new WindowFadeRegion(new(i * 2, 0, i * 2 + 1, 1), 40));
         Check(OpacityAt(new WindowFadeRegions(regions), 128, 0) == 40, "Fade beyond the old cap was truncated");
         Console.WriteLine("PASS: independent fade snapshot, max-opacity overlap, steady-window preservation, no padding, no 64-region truncation.");
+    }
+
+    private static void TestCoverageDrawHooks()
+    {
+        var hooks = new List<Hook<Action>>();
+        Hook<Action> Create(nint entry)
+        {
+            var hook = new Hook<Action>(entry == 11 ? 10 : entry) { FailEnable = entry == 12 };
+            hooks.Add(hook);
+            return hook;
+        }
+
+        using (var slot = new CoverageDrawHook<Action>(10, Create))
+        {
+            slot.Update(false, 20);
+            Check(hooks.Count == 1 && !hooks[0].Enabled, "Disabled slot installed another entry");
+            slot.Update(true, 10);
+            slot.Update(true, 0);
+            Check(hooks.Count == 1 && hooks[0].Enabled, "Initial entry was lost");
+            slot.Update(true, 11);
+            Check(hooks[1].Disposed && hooks[0].Enabled, "Resolved alias was hooked twice");
+            var failed = false;
+            try { slot.Update(true, 12); }
+            catch (InvalidOperationException) { failed = true; }
+            slot.Update(true, 12);
+            Check(failed && hooks.Count == 3 && hooks[2].Disposed && hooks[0].Enabled, "Failed hook leaked or retried");
+            for (var i = 0; i < 1000; ++i)
+                slot.Update(true, i % 2 == 0 ? 20 : 10);
+            slot.Update(true, 30);
+            Check(hooks.Count == 4 && hooks[0].Enabled && hooks[3].Enabled, "Switching entries lost coverage or created duplicate hooks");
+            slot.Update(false, 0);
+            Check(hooks.All(h => !h.Enabled), "A coverage hook stayed enabled");
+            slot.Update(true, 20);
+            Check(hooks.Count == 4 && hooks[0].Enabled && hooks[3].Enabled, "Re-enable missed a draw entry");
+        }
+        Check(hooks.All(h => h.Disposed), "A coverage hook leaked after disposal");
+        Console.WriteLine("PASS: D3D11 draw entry changes, alias handling, failed activation and hook lifetime.");
     }
 
     private static void TestDrawEnvelope(Context* context)
